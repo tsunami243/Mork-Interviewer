@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS interview_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, event_type TEXT NOT NULL,
   payload TEXT NOT NULL, created_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_interview_events_session ON interview_events(session_id, id DESC);
 CREATE TABLE IF NOT EXISTS interview_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, turn_no INTEGER NOT NULL,
   question TEXT NOT NULL, answer TEXT NOT NULL, status TEXT NOT NULL, created_at REAL NOT NULL,
@@ -99,16 +100,44 @@ class InterviewStore:
                 return None
             messages = [dict(item) for item in db.execute("SELECT turn_no,question,answer,status,created_at FROM interview_messages WHERE session_id=? ORDER BY turn_no", (session_id,)).fetchall()]
             events = [dict(item) for item in db.execute("SELECT event_type,payload,created_at FROM interview_events WHERE session_id=? ORDER BY id DESC LIMIT 30", (session_id,)).fetchall()]
-            result = dict(row)
-            result["profile_snapshot"] = json.loads(result["profile_snapshot"]) if result["profile_snapshot"] else None
+            result = self._session_record(row)
             result["messages"] = messages
             result["events"] = events
             return result
 
+    @staticmethod
+    def _session_record(row: sqlite3.Row) -> dict:
+        result = dict(row)
+        result["profile_snapshot"] = json.loads(result["profile_snapshot"]) if result["profile_snapshot"] else None
+        result["messages"] = []
+        result["events"] = []
+        return result
+
     def list(self, owner: str) -> list[dict]:
         with self.connection() as db:
-            ids = [row["id"] for row in db.execute("SELECT id FROM interview_sessions WHERE owner=? ORDER BY updated_at DESC", (owner,)).fetchall()]
-        return [self.get(session_id, owner) for session_id in ids]
+            db.execute("BEGIN")
+            records = [self._session_record(row) for row in db.execute(
+                "SELECT * FROM interview_sessions WHERE owner=? ORDER BY updated_at DESC", (owner,)
+            ).fetchall()]
+            if not records:
+                return []
+            by_id = {record["id"]: record for record in records}
+            for row in db.execute("""SELECT message.session_id,message.turn_no,message.question,message.answer,message.status,message.created_at
+                FROM interview_messages AS message
+                JOIN interview_sessions AS session ON session.id=message.session_id
+                WHERE session.owner=? ORDER BY message.session_id,message.turn_no""", (owner,)):
+                message = dict(row)
+                by_id[message.pop("session_id")]["messages"].append(message)
+            for row in db.execute("""SELECT session_id,event_type,payload,created_at FROM (
+                SELECT event.id,event.session_id,event.event_type,event.payload,event.created_at,
+                    ROW_NUMBER() OVER (PARTITION BY event.session_id ORDER BY event.id DESC) AS position
+                FROM interview_events AS event
+                JOIN interview_sessions AS session ON session.id=event.session_id
+                WHERE session.owner=?
+                ) WHERE position<=30 ORDER BY session_id,id DESC""", (owner,)):
+                event = dict(row)
+                by_id[event.pop("session_id")]["events"].append(event)
+            return records
 
     @staticmethod
     def last_published_state(row: dict) -> dict:
