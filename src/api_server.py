@@ -111,6 +111,17 @@ def public_interview_state(state, question, default_turn=0):
     }
 
 
+def profile_summary(version):
+    if version is None:
+        return None
+    return {
+        'id': version.id,
+        'source_name': version.source_name,
+        'file_type': version.file_type,
+        'created_at': version.created_at,
+    }
+
+
 def create_app(service=None,*,llm_factory=configured_wiki_llm,embedding_factory=create_embedding_client,
                interview_factory=None,frontend_dist=None):
     service=service or IntakeService()
@@ -304,7 +315,19 @@ def create_app(service=None,*,llm_factory=configured_wiki_llm,embedding_factory=
             hydrate(who);records=sorted((r for r in sessions.values() if r.owner==who),key=lambda r:r.created,reverse=True)
         return {'files':file_listing(service.root, get_snapshot(service.root, asynchronous=True)),'groups':[{'name':name,'english':english} for name,english in GROUPS],
                 'sessions':[record.snapshot() for record in records],'uploads':uploads_for(who),
+                'profile':profile_summary(profiles.current()),
                 'configured':all(os.getenv(key) for key in ('LLM_MODEL','LLM_API_KEY','LLM_BASE_URL'))}
+
+    @app.get('/api/profile')
+    def get_profile(request:Request):
+        owner(request)
+        return {'profile':profile_summary(profiles.current())}
+
+    @app.delete('/api/profile')
+    def delete_profile(request:Request):
+        owner(request)
+        profiles.delete_current()
+        return {'deleted':True}
 
     @app.get('/api/library')
     def library(request:Request):
